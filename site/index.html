@@ -2550,6 +2550,7 @@ let leadTimeLoadError = null;
 let currentLeadTimeOrders = [];
 let currentBuiltSkus = [];
 let builtSkusFetchedAt = 0;
+let productAttrsFetchedAt = 0;
 let leadTimeOrdersError = null;
 let leadTimeLinesFetchedAt = 0;
 
@@ -3389,6 +3390,16 @@ async function refresh() {
         setBuiltSkus(currentBuiltSkus);
         builtSkusFetchedAt = Date.now();
       } catch (e) { console.error("built_skus fetch failed (non-fatal):", e); }
+    }
+
+    // Each product's Downpack Product and Category, for the Production List's "Build by hand" marks. Filled
+    // nightly, so re-read at most hourly; a failed read keeps the last copy, and with none nothing but the
+    // SKU-pattern rules can flag anything.
+    if (Date.now() - productAttrsFetchedAt > 3600000) {
+      try {
+        setProductAttrs(await fetchAllRows("kpi_product_attrs", { orderCol: "product_id", columns: "product_id,category,downpack" }));
+        productAttrsFetchedAt = Date.now();
+      } catch (e) { console.error("kpi_product_attrs fetch failed (non-fatal):", e); }
     }
 
     // Health snapshot history — same non-fatal pattern. Powers the

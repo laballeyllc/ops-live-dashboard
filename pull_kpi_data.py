@@ -47,7 +47,7 @@ from shipstation_client import ShipStationClient
 from ops_common import (
     CHICAGO_TZ,
     WAREHOUSE_LOCATION_NAME, FREIGHT_LOCATION_NAME,
-    ORDERS_REPORT_URL,
+    ORDERS_REPORT_URL, MASTER_PRODUCT_LIST_REPORT_URL,
     parse_shipstation_naive,
     fetch_finale_report,
     get_supabase_client,
@@ -599,9 +599,44 @@ def section_queue(sb) -> str:
 # Finale
 # ---------------------------------------------------------------------
 
+def _cell_text(row: dict, *names) -> str | None:
+    """First non-empty text among the named columns of a report row, or None. Headers are compared
+    flattened and lower-cased (they can carry line breaks); Finale writes "--" for an empty cell."""
+    flat = lambda n: " ".join(str(n).split()).lower()
+    wanted = {flat(n) for n in names}
+    for key, value in row.items():
+        if flat(key) in wanted and value not in (None, "", "--"):
+            text = str(value).strip()
+            if text:
+                return text
+    return None
+
+
+def fetch_master_attrs() -> dict[str, dict]:
+    """{product_id: {category, downpack}} for EVERY product in Finale's flat "Master product list" report,
+    not only the ones on a recent order. The build script never drafts a build for a SKU whose Downpack
+    Product is No, and the dashboard needs that for products that are not on any recent order (AAU-55GAL
+    blocked an order for a week with no settings on file). Downpack Product is only returned if the report's
+    column set includes it (the report URL pins the columns), so the columns and the number of products with
+    a value are printed: the log shows at a glance whether the column is there."""
+    rows = fetch_finale_report(MASTER_PRODUCT_LIST_REPORT_URL)
+    out: dict[str, dict] = {}
+    for row in rows:
+        pid = (row.get("Product ID") or "").strip() if isinstance(row.get("Product ID"), str) else ""
+        if not pid:
+            continue
+        out[pid] = {"category": _cell_text(row, "Category"), "downpack": _cell_text(row, "Downpack Product")}
+    columns = sorted({str(k) for r in rows[:100] for k in r.keys()})
+    print(f"  master product list: {len(out)} products; columns: {columns}")
+    print(f"  {sum(1 for v in out.values() if v['downpack'])} of {len(out)} products have a Downpack Product value, "
+          f"{sum(1 for v in out.values() if v['category'])} have a Category")
+    return out
+
+
 def section_attrs(sb) -> str:
     """Product attributes from the same Finale Orders report Ops Live uses
-    (Category, CHEM, LAB ROOM, Downpack Product, HAZMAT)."""
+    (Category, CHEM, LAB ROOM, Downpack Product, HAZMAT), plus Category and
+    Downpack Product for every other product from the Master product list."""
     rows = fetch_finale_report(ORDERS_REPORT_URL)
     attrs: dict[str, dict] = {}
     for r in rows:
@@ -614,11 +649,41 @@ def section_attrs(sb) -> str:
             v = r.get(col)
             if v not in (None, "", "--"):
                 entry[key] = str(v).strip()
+    # The master list is the product record itself, so where it has a value it wins. Non-fatal: if the report
+    # can't be read, the order-based attributes above are still saved as before.
+    master: dict[str, dict] = {}
+    try:
+        master = fetch_master_attrs()
+    except Exception as e:
+        print(f"  master product list unavailable (non-fatal): {e}")
+    for pid, m in master.items():
+        if pid in attrs:
+            for key in ("category", "downpack"):
+                if m.get(key):
+                    attrs[pid][key] = m[key]
     now = datetime.now(timezone.utc).isoformat()
     out = [{"category": None, "chem": None, "lab_room": None, "downpack": None, "hazmat": None,
             **a, "updated_at": now} for a in attrs.values()]
     upsert(sb, "kpi_product_attrs", out, "product_id")
-    return f"{len(out)} products"
+    # Products in the master list but on no recent order: only category/downpack are known, and only the ones
+    # with a value are written (rows grouped by which columns they carry), so nothing already saved for them
+    # (chem, lab room, hazmat, an earlier downpack) is overwritten with a blank.
+    extra: list[dict] = []
+    for pid, m in master.items():
+        if pid in attrs:
+            continue
+        row = {"product_id": pid, "updated_at": now}
+        for key in ("category", "downpack"):
+            if m.get(key):
+                row[key] = m[key]
+        if len(row) > 2:
+            extra.append(row)
+    groups: dict[tuple, list[dict]] = {}
+    for row in extra:
+        groups.setdefault(tuple(sorted(row)), []).append(row)
+    for group in groups.values():
+        upsert(sb, "kpi_product_attrs", group, "product_id")
+    return f"{len(out)} products from orders, {len(extra)} more from the master list"
 
 
 def norm_key(k) -> str:

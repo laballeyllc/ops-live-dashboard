@@ -216,30 +216,10 @@ def fetch_usable_stock() -> dict[str, dict]:
     return stock
 
 
-def _norm_header(name) -> str:
-    """Report headers can carry line breaks and stray spacing ("Units rsvd\nback order"), so they are
-    compared flattened and lower-cased."""
-    return " ".join(str(name).split()).lower()
-
-
-def _report_text(row: dict, *names) -> str | None:
-    """The first non-empty text value among the named columns of a report row, or None. Finale writes
-    "--" for an empty cell."""
-    wanted = {_norm_header(n) for n in names}
-    for key, value in row.items():
-        if _norm_header(key) in wanted and value not in (None, "", "--"):
-            text = str(value).strip()
-            if text:
-                return text
-    return None
-
-
 def fetch_backorder_demand() -> dict[str, dict]:
     """Returns {product_id: {reorder_point_max, units_backorder,
-    units_on_hand_reserved, downpack, category}}, aggregated across every order line for
-    that product from the 'Backordered sales by order (SkD)' report. Downpack Product and Category are
-    the same columns the build script reads from this report: it never drafts a build for a SKU whose
-    Downpack Product is No or whose Category is Lab Supplies, so the dashboard needs them to say so.
+    units_on_hand_reserved}}, aggregated across every order line for
+    that product from the 'Backordered sales by order (SkD)' report.
 
     This report has the same hierarchical/grouped structure as the main
     Orders report (an order-header row, then product-detail rows
@@ -262,14 +242,8 @@ def fetch_backorder_demand() -> dict[str, dict]:
                 "reorder_point_max": None,
                 "units_backorder": 0,
                 "units_on_hand_reserved": 0,
-                "downpack": None,
-                "category": None,
             }
         entry = demand[pid]
-        if entry["downpack"] is None:
-            entry["downpack"] = _report_text(row, "Downpack Product")
-        if entry["category"] is None:
-            entry["category"] = _report_text(row, "Category")
 
         reorder = row.get("DrippingSprings\nreorder point max")
         if entry["reorder_point_max"] is None and isinstance(reorder, (int, float)):
@@ -1052,14 +1026,10 @@ def build_stock_levels() -> list[dict]:
             "reorder_point_max": d.get("reorder_point_max"),
             "units_backorder": d.get("units_backorder", 0),
             "units_on_hand_reserved": d.get("units_on_hand_reserved", 0),
-            "downpack": d.get("downpack"),
-            "category": d.get("category"),
             "lots": json.dumps(s.get("lots", {})),
             "lot_sublocations": json.dumps(s.get("lot_sublocations", {})),
             "is_built": pid in built_skus,
         })
-    with_downpack = sum(1 for r in rows if r["downpack"])
-    print(f"  {with_downpack} of {len(rows)} products carry a Downpack Product value from the backorder report")
     return rows
 
 
@@ -1074,19 +1044,7 @@ def replace_stock_levels(rows: list[dict], pulled_at: str) -> None:
         print("No new rows to write to stock_levels.")
         return
     db_rows = [{**row, "pulled_at": pulled_at} for row in rows]
-    try:
-        insert_in_batches(client, "stock_levels", db_rows)
-    except Exception as e:
-        # The table was cleared above, so a failed insert would leave the dashboard with no stock at all.
-        # If the cause is the downpack/category columns not existing yet (add_downpack_category.sql has not
-        # been run), write the rows without them rather than lose the whole snapshot.
-        if "downpack" not in str(e) and "category" not in str(e):
-            raise
-        print(f"Insert failed on the downpack/category columns ({e}); writing without them. "
-              "Run add_downpack_category.sql in Supabase.")
-        client.table("stock_levels").delete().gt("id", 0).execute()
-        db_rows = [{k: v for k, v in r.items() if k not in ("downpack", "category")} for r in db_rows]
-        insert_in_batches(client, "stock_levels", db_rows)
+    insert_in_batches(client, "stock_levels", db_rows)
     print(f"Wrote {len(db_rows)} rows to Supabase 'stock_levels' (pulled_at: {pulled_at})")
     # The full built list, for the production lead-time views. Non-fatal: the stock table above
     # is what everything else needs, so a problem here must not fail the run.

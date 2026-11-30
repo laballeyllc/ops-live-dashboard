@@ -438,13 +438,21 @@ function isBuiltSku(sku, stockEntry) {
   return (!!stockEntry && stockEntry.isBuilt === true) || builtSkuIds.has(String(sku).toLowerCase());
 }
 
+// Each product's Downpack Product and Category (Supabase kpi_product_attrs, filled nightly from Finale), keyed by
+// lower-cased SKU. Empty until a page has loaded it.
+let productAttrs = new Map();
+function setProductAttrs(rows) {
+  productAttrs = new Map((rows || []).map(r => [String(r.product_id).toLowerCase(), { downpack: r.downpack || null, category: r.category || null }]));
+}
+
 // Why the build script will never draft a build for this SKU, or null if it can. These are the script's own
 // skip rules (Downpack Product No, Category Lab Supplies, C####- product codes, HPLC/LCMS products), read from
-// the stock table's downpack/category columns. They are fixed product settings, so unlike "nothing backordered"
-// they do not change through the day. A SKU with no settings on file is not flagged.
-function scriptSkipReason(sku, stockEntry) {
-  const downpack = ((stockEntry && stockEntry.downpack) || "").trim().toLowerCase();
-  const category = ((stockEntry && stockEntry.category) || "").trim().toLowerCase();
+// the product's downpack/category. They are fixed product settings, so unlike "nothing backordered" they do not
+// change through the day. The C####- and HPLC/LCMS rules need only the SKU; a SKU with no settings on file is
+// never flagged for the other two.
+function scriptSkipReason(sku, attrs) {
+  const downpack = ((attrs && attrs.downpack) || "").trim().toLowerCase();
+  const category = ((attrs && attrs.category) || "").trim().toLowerCase();
   const id = String(sku).trim();
   if (downpack === "no") return "Downpack Product is No";
   if (category.includes("lab supplies")) return "Category is Lab Supplies";
@@ -468,8 +476,6 @@ function stockByProduct() {
       lots,
       lotSublocations,
       isBuilt: s.is_built === true,
-      downpack: s.downpack || null,
-      category: s.category || null,
     });
   }
   return map;
@@ -870,7 +876,7 @@ function buildProductionList(shippingList) {
     results.push({
       sku,
       buildQty,
-      byHandReason: scriptSkipReason(sku, s),
+      byHandReason: scriptSkipReason(sku, productAttrs.get(String(sku).toLowerCase())),
       usableStock: s.usableStock,
       reorderPointMax: s.reorderPointMax,
       ordersBlocked: entry.orderCount,
