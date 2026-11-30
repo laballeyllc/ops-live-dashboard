@@ -1162,7 +1162,7 @@
     </div>
 
     <div id="subtab-production" class="subtab-panel" style="display:none;">
-      <div class="scope-note">Chemicals actively blocking live orders, ranked by orders blocked and age — quantity builds up to Reorder Point Max, not just current demand.</div>
+      <div class="scope-note">Chemicals actively blocking live orders, ranked by orders blocked and age — quantity builds up to Reorder Point Max plus any units already backordered, not just current demand (the build script's rule).</div>
       <div class="list-controls">
         <input type="text" class="sku-search-input" id="production-sku-search" placeholder="Search SKU..." oninput="renderProductionList(currentProductionListForBriefing)">
       </div>

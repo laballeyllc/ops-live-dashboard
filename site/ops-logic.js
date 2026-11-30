@@ -837,9 +837,13 @@ function buildProductionList(shippingList) {
     // Build UP TO Reorder Point Max, not just enough for current
     // demand — the explicit rule: demand of 5 but a reorder max of 10
     // means building 10, to get ahead of near-future orders too.
+    // The max is the level to hold AFTER the backordered units are filled, so those units are built on top
+    // of it: max - on hand + backordered. This is the build script's rule, so the dashboard and the script
+    // agree (PGF-5GAL: max 3 with 24 backordered is 27, not 3). Whole units rounded up, like the script; the
+    // tiny offset only stops floating-point dust from adding a unit.
     let buildQty;
     if (s.reorderPointMax != null) {
-      buildQty = Math.max(0, s.reorderPointMax - s.usableStock);
+      buildQty = Math.max(0, Math.ceil(s.reorderPointMax - s.usableStock + s.unitsBackorder - 1e-9));
     } else {
       buildQty = Math.max(s.unitsBackorder, entry.neededTotal);
     }
