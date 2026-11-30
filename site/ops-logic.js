@@ -438,6 +438,22 @@ function isBuiltSku(sku, stockEntry) {
   return (!!stockEntry && stockEntry.isBuilt === true) || builtSkuIds.has(String(sku).toLowerCase());
 }
 
+// Why the build script will never draft a build for this SKU, or null if it can. These are the script's own
+// skip rules (Downpack Product No, Category Lab Supplies, C####- product codes, HPLC/LCMS products), read from
+// the stock table's downpack/category columns. They are fixed product settings, so unlike "nothing backordered"
+// they do not change through the day. A SKU with no settings on file is not flagged.
+function scriptSkipReason(sku, stockEntry) {
+  const downpack = ((stockEntry && stockEntry.downpack) || "").trim().toLowerCase();
+  const category = ((stockEntry && stockEntry.category) || "").trim().toLowerCase();
+  const id = String(sku).trim();
+  if (downpack === "no") return "Downpack Product is No";
+  if (category.includes("lab supplies")) return "Category is Lab Supplies";
+  if (/^C\d{4}-/.test(id)) return "C####- product code";
+  const prefix = id.split("-")[0].toUpperCase();
+  if (prefix === "HPLC" || prefix === "LCMS") return "HPLC/LCMS product";
+  return null;
+}
+
 function stockByProduct() {
   const map = new Map();
   for (const s of currentStockLevels) {
@@ -452,6 +468,8 @@ function stockByProduct() {
       lots,
       lotSublocations,
       isBuilt: s.is_built === true,
+      downpack: s.downpack || null,
+      category: s.category || null,
     });
   }
   return map;
@@ -852,6 +870,7 @@ function buildProductionList(shippingList) {
     results.push({
       sku,
       buildQty,
+      byHandReason: scriptSkipReason(sku, s),
       usableStock: s.usableStock,
       reorderPointMax: s.reorderPointMax,
       ordersBlocked: entry.orderCount,
